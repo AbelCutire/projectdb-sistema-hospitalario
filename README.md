@@ -84,6 +84,23 @@ EXPLAIN ANALYZE SELECT * FROM prueba_t WHERE codigo = 50000;
 -- 4. Limpiar tabla de prueba
 DROP TABLE prueba_t;
 \q
+
+### Pruebas de insercion y eliminacion individual
+-- 1. Ver últimos registros existentes
+SELECT * FROM prueba_t ORDER BY id DESC LIMIT 3;
+
+-- 2. Insertar uno nuevo
+INSERT INTO prueba_t (codigo) VALUES (999999) RETURNING *;
+
+-- 3. Confirmar que existe
+SELECT * FROM prueba_t WHERE codigo = 999999;
+
+-- 4. Eliminarlo
+DELETE FROM prueba_t WHERE codigo = 999999 RETURNING *;
+
+-- 5. Confirmar que fue eliminado
+SELECT * FROM prueba_t WHERE codigo = 999999;
+
 ```
 
 ---
