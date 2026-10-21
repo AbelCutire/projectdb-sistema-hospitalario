@@ -1,4 +1,4 @@
-# ***   Sistema de Gestión Hospitalaria con Índice T-Tree   ***
+#   Sistema de Gestión Hospitalaria con Índice T-Tree   
 
 Sistema integral para la administración clínica, farmacéutica y operativa de centros de salud, que incorpora un motor de indexación nativo en C (**T-Tree**) integrado como extensión personalizada en **PostgreSQL 18** sobre infraestructura completamente contenedorizada con **Docker**.
 
