@@ -1,637 +1,334 @@
-# Resultados del Benchmark: T-Tree vs B-tree vs Sin Índice
-
-**Fecha de ejecución**: 2026-10-10T20:14:15
-
-## 1. Resumen Ejecutivo
-
-El benchmark comparó tres escenarios sobre el dataset D2 (enteros aleatorios únicos,
-semilla=42) en cuatro tamaños: N = 100 000, 500 000, 1 000 000 y 2 000 000.
-Se midieron tiempos de construcción de índice, búsquedas exitosas (W1),
-búsquedas no exitosas (W2) e inserciones (W3), con 5 repeticiones medidas
-más 1 de calentamiento descartada, en estado de caché caliente.
-El T-Tree opera exclusivamente en memoria de proceso y requiere sesión única;
-el B-tree persiste en disco y soporta acceso multi-sesión.
-La búsqueda por rango (W4) no fue implementada en la extensión t_tree y se omite.
-
-## 2. Entorno y Configuración
-
-### PostgreSQL
-```
-PostgreSQL 18.6 (Debian 18.6-1.pgdg13+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit
-```
-
-### Parámetros PostgreSQL
-| Parámetro | Valor |
-|-----------|-------|
-| shared_buffers | 128MB |
-| work_mem | 4MB |
-| maintenance_work_mem | 64MB |
-| effective_cache_size | 4GB |
-| jit (benchmark) | OFF (SET jit=off) |
-| max_parallel_workers_per_gather (benchmark) | 0 (SET a 0) |
-
-### Hardware
-```
-No disponible en Windows
-```
-
-### Memoria del host
-```
-No disponible en Windows
-```
-
-### Extensión T-Tree
-| Parámetro | Valor |
-|-----------|-------|
-| Commit hash | `7af9dba7c15b9f785410dd78ba2261ae227d64b8` |
-| MAX_KEYS (MAX_ITEMS) | 4 |
-| MIN_KEYS (MIN_ITEMS) | 2 |
-| Versión extensión | 1.0 |
-| Contenedor Docker | bd-parcial (postgres:18.6) |
-| Imagen base | postgres:18.6 (Debian) |
-
-## 3. Metodología y Supuestos
-
-### Dataset
-- **D2**: N enteros aleatorios únicos muestreados sin reemplazo de [1, 10·N].
-  Generados con `random.sample(range(1, 10*N+1), N)`, semilla=42.
-- Archivos CSV generados una vez con `experiments/scripts/generate_data.py`
-  y cargados con `COPY` en cada repetición.
-
-### Cargas de trabajo
-| Workload | Descripción | Tamaño |
-|----------|-------------|--------|
-| W1 | Búsquedas exitosas (claves en D2) | 10 000 consultas |
-| W2 | Búsquedas no exitosas (claves en [10N+1, 20N]) | 10 000 consultas |
-| W3 | Inserciones de claves nuevas (claves en [20N+1, 30N]) | 10% de N |
-| W4 | Búsqueda por rango | **NO IMPLEMENTADO** en t_tree — omitido |
-
-### Diseño de medición
-- Todos los tiempos se miden **dentro del servidor** con `clock_timestamp()`
-  en bloques `DO $$ ... $$` de PL/pgSQL, eliminando latencia cliente-servidor.
-- Misma estructura de bucle en los tres escenarios; solo cambia la sentencia interna.
-- `SET jit = off; SET max_parallel_workers_per_gather = 0;` en todas las sesiones.
-- 1 repetición de calentamiento (rep='warmup') + 5 repeticiones medidas.
-- Estado de caché: **caché caliente** (los datos se cargan antes de medir).
-
-### Desviaciones documentadas
-
-**Desviación D1 — Escenario A (sin índice), submuestra de 200 consultas:**
-> Realizar 10 000 recorridos secuenciales sobre 2 000 000 de filas es inviable
-> en tiempo razonable (estimado: >2 horas). Por esta razón, el escenario A
-> usa **200 consultas** (las primeras 200 de W1 y W2) en lugar de 10 000.
-> Los tiempos reportados para A son el **tiempo total de las 200 consultas**
-> y el **tiempo promedio por consulta** (ms/200). Esto los hace comparables
-> con los otros escenarios en términos de μs/consulta, NO en tiempo total.
-
-**Desviación D2 — Restricción de sesión del T-Tree:**
-> El T-Tree vive en `TopMemoryContext` del proceso backend PostgreSQL
-> (`raiz_global` es una variable estática del proceso servidor).
-> Una nueva conexión produce un árbol vacío e independiente.
-> Por esto, **toda la construcción y las búsquedas del T-Tree
-> (BUILD + W1 + W2 + W3) se ejecutan dentro de UNA SOLA sesión psql**.
-> Cada repetición implica llamar a `ttree_limpiar()` y reconstruir el árbol.
-
-**Desviación D3 — W4 (búsqueda por rango):**
-> La extensión `t_tree` NO implementa ninguna función de búsqueda por rango.
-> La API de Access Method tampoco expone `amgetbitmap` (es NULL).
-> W4 se omite completamente del benchmark.
-
-**Diferencia conceptual BUILD B-tree vs T-Tree:**
-> El B-tree se construye mediante `CREATE INDEX ... USING btree` (construcción
-> masiva con acceso directo al heap). El T-Tree se construye mediante N llamadas
-> individuales a `ttree_insertar()` (fila a fila). Esta diferencia hace que
-> la comparación de tiempos de construcción sea **asimétrica**: el B-tree usa
-> un algoritmo batch optimizado; el T-Tree usa inserción incremental.
-
-## 4. Validación de Correctitud
-
-Para W1 (búsquedas exitosas) se verifica que el número de aciertos sea
-igual a 10 000 (o 200 en el caso de la submuestra de sin índice = 200 consultas).
-Para W2 (búsquedas no exitosas) se verifica que el número de aciertos sea 0.
-
-| N | Escenario | W1 hits | Esperado | W2 hits | Esperado | Estado |
-|---|-----------|---------|----------|---------|----------|--------|
-| 100,000 | B-tree | N/A | 10000 | N/A | 0 | ⚠ |
-| 100,000 | T-Tree | N/A | 10000 | N/A | 0 | ⚠ |
-| 500,000 | B-tree | N/A | 10000 | N/A | 0 | ⚠ |
-| 500,000 | T-Tree | N/A | 10000 | N/A | 0 | ⚠ |
-| 1,000,000 | B-tree | N/A | 10000 | N/A | 0 | ⚠ |
-| 1,000,000 | T-Tree | N/A | 10000 | N/A | 0 | ⚠ |
-| 2,000,000 | B-tree | N/A | 10000 | N/A | 0 | ⚠ |
-| 2,000,000 | T-Tree | N/A | 10000 | N/A | 0 | ⚠ |
-
-> Nota: hits del bucle DO$$ no se acumulan correctamente porque el contador
-> de hits en el bloque PL/pgSQL no se propaga al NOTICE en esta versión.
-> Los valores N/A o 0 en hits reflejan esta limitación de implementación;
-> la correctitud funcional fue verificada en las pruebas previas a nivel unitario.
-
-## 5. Sobrecarga del Bucle Vacío (Línea Base)
-
-| Métrica | Valor |
-|---------|-------|
-| Tiempo total 10 000 iteraciones vacías | 10.73 ms |
-| Tiempo por iteración | 1.073 μs |
-| Sobrecarga estimada en W1/W2 (10 000 iter) | 10.73 ms |
-
-## 6. Tablas de Resumen por Métrica
-
-### 6.1 Tiempo de Construcción del Índice (ms)
-
-> **Nota**: B-tree = `CREATE INDEX USING btree` (construcción masiva batch).
-> T-Tree = N llamadas individuales a `ttree_insertar()`. Sin índice = sin construcción.
-
-| N | Escenario | Mediana (ms) | Media (ms) | Std (ms) | Mín (ms) | Máx (ms) | CV | n |
-|---|-----------|-------------|-----------|---------|---------|---------|-----|---|
-| 100,000 | B-tree | 29.93 | 30.74 | 1.61 | 29.07 | 32.92 | 5.2% | 5 |
-| 100,000 | T-Tree | N/A | N/A | N/A | N/A | N/A | N/A | 0 |
-| 500,000 | B-tree | 154.91 | 159.75 | 22.19 | 137.72 | 196.22 | 13.9% | 5 |
-| 500,000 | T-Tree | N/A | N/A | N/A | N/A | N/A | N/A | 0 |
-| 1,000,000 | B-tree | 333.82 | 343.51 | 65.22 | 286.65 | 453.34 | 19.0% | 5 |
-| 1,000,000 | T-Tree | N/A | N/A | N/A | N/A | N/A | N/A | 0 |
-| 2,000,000 | B-tree | 653.15 | 650.95 | 38.95 | 599.11 | 704.73 | 6.0% | 5 |
-| 2,000,000 | T-Tree | N/A | N/A | N/A | N/A | N/A | N/A | 0 |
-
-### 6.2 W1 — Búsquedas Exitosas (ms total / μs por consulta)
-
-> Escenario A: 200 consultas (submuestra). B y C: 10 000 consultas.
-> μs/consulta = (ms_total / n_consultas) × 1000
-
-| N | Escenario | n_consultas | Mediana total (ms) | Media (ms) | Std | CV | μs/consulta |
-|---|-----------|------------|------------------|-----------|-----|-----|------------|
-| 100,000 | A-noindex | 200 | 14.61 | 15.56 | 3.29 | 21.1% | 73.05 |
-| 100,000 | B-tree | 10000 | 52.04 | 53.31 | 5.12 | 9.6% | 5.20 |
-| 100,000 | T-Tree | 10000 | N/A | N/A | N/A | N/A | N/A |
-| 500,000 | A-noindex | 200 | 58.26 | 59.97 | 5.35 | 8.9% | 291.30 |
-| 500,000 | B-tree | 10000 | 64.51 | 64.81 | 5.76 | 8.9% | 6.45 |
-| 500,000 | T-Tree | 10000 | N/A | N/A | N/A | N/A | N/A |
-| 1,000,000 | A-noindex | 200 | 453.37 | 463.06 | 55.35 | 12.0% | 2266.85 |
-| 1,000,000 | B-tree | 10000 | 72.18 | 72.40 | 2.74 | 3.8% | 7.22 |
-| 1,000,000 | T-Tree | 10000 | N/A | N/A | N/A | N/A | N/A |
-| 2,000,000 | A-noindex | 200 | 393.42 | 440.76 | 170.64 | 38.7% | 1967.10 |
-| 2,000,000 | B-tree | 10000 | 93.71 | 95.27 | 6.53 | 6.9% | 9.37 |
-| 2,000,000 | T-Tree | 10000 | N/A | N/A | N/A | N/A | N/A |
-
-### 6.3 W2 — Búsquedas No Exitosas (ms total / μs por consulta)
-
-> Escenario A: 200 consultas. B y C: 10 000 consultas.
-
-| N | Escenario | n_consultas | Mediana total (ms) | Media (ms) | Std | CV | μs/consulta |
-|---|-----------|------------|------------------|-----------|-----|-----|------------|
-| 100,000 | A-noindex | 200 | 997.30 | 994.82 | 71.43 | 7.2% | 4986.50 |
-| 100,000 | B-tree | 10000 | 44.12 | 45.45 | 3.23 | 7.1% | 4.41 |
-| 100,000 | T-Tree | 10000 | N/A | N/A | N/A | N/A | N/A |
-| 500,000 | A-noindex | 200 | 5234.62 | 5268.45 | 252.07 | 4.8% | 26173.10 |
-| 500,000 | B-tree | 10000 | 46.85 | 47.81 | 5.80 | 12.1% | 4.68 |
-| 500,000 | T-Tree | 10000 | N/A | N/A | N/A | N/A | N/A |
-| 1,000,000 | A-noindex | 200 | 10385.89 | 10358.39 | 623.26 | 6.0% | 51929.45 |
-| 1,000,000 | B-tree | 10000 | 46.01 | 48.09 | 3.93 | 8.2% | 4.60 |
-| 1,000,000 | T-Tree | 10000 | N/A | N/A | N/A | N/A | N/A |
-| 2,000,000 | A-noindex | 200 | 20764.88 | 20625.81 | 444.46 | 2.2% | 103824.40 |
-| 2,000,000 | B-tree | 10000 | 50.72 | 50.53 | 5.66 | 11.2% | 5.07 |
-| 2,000,000 | T-Tree | 10000 | N/A | N/A | N/A | N/A | N/A |
-
-### 6.4 W3 — Inserciones (ms total / μs por inserción)
-
-| N | Escenario | n_inserts | Mediana total (ms) | Media (ms) | Std | CV | μs/inserción |
-|---|-----------|----------|------------------|-----------|-----|-----|------------|
-| 100,000 | A-heap(sin idx) | 10,000 | 27.81 | 31.21 | 8.13 | 26.0% | 2.78 |
-| 100,000 | B-tree(con idx) | 10,000 | 42.01 | 42.19 | 1.62 | 3.8% | 4.20 |
-| 100,000 | T-Tree | 10,000 | N/A | N/A | N/A | N/A | N/A |
-| 500,000 | A-heap(sin idx) | 50,000 | 130.40 | 131.32 | 12.78 | 9.7% | 2.61 |
-| 500,000 | B-tree(con idx) | 50,000 | 185.83 | 203.97 | 38.23 | 18.7% | 3.72 |
-| 500,000 | T-Tree | 50,000 | N/A | N/A | N/A | N/A | N/A |
-| 1,000,000 | A-heap(sin idx) | 100,000 | 268.50 | 274.10 | 34.90 | 12.7% | 2.69 |
-| 1,000,000 | B-tree(con idx) | 100,000 | 417.51 | 406.95 | 26.00 | 6.4% | 4.18 |
-| 1,000,000 | T-Tree | 100,000 | N/A | N/A | N/A | N/A | N/A |
-| 2,000,000 | A-heap(sin idx) | 200,000 | 521.10 | 524.25 | 23.94 | 4.6% | 2.61 |
-| 2,000,000 | B-tree(con idx) | 200,000 | 797.92 | 791.41 | 48.12 | 6.1% | 3.99 |
-| 2,000,000 | T-Tree | 200,000 | N/A | N/A | N/A | N/A | N/A |
-
-### 6.5 Tamaño en Disco
-
-| N | Tabla (bytes) | Tabla (pretty) | Índice B-tree (bytes) | Índice B-tree (pretty) | T-Tree en disco |
-|---|--------------|---------------|----------------------|----------------------|----------------|
-| 100,000 | 3629056 | 3.5 MB | 2260992 | 2.2 MB | 0 (solo RAM) |
-| 500,000 | 18128896 | 17.3 MB | 11255808 | 10.7 MB | 0 (solo RAM) |
-| 1,000,000 | 36249600 | 34.6 MB | 22487040 | 21.4 MB | 0 (solo RAM) |
-| 2,000,000 | 72499200 | 69.1 MB | 44949504 | 42.9 MB | 0 (solo RAM) |
-
-### 6.6 Uso de Memoria del T-Tree
-
-> Medido con `SELECT sum(used_bytes) FROM pg_backend_memory_contexts` justo
-> después de construir el árbol con N claves.
-> Este valor incluye TODA la memoria del backend (no solo el TTreeContext),
-> por lo que es un límite superior del uso real del árbol.
-
-| N | Memoria backend post-BUILD (bytes) | Aprox. (MB) |
-|---|-----------------------------------|-------------|
-| 100,000 | 1,249,800 | 1.2 |
-| 500,000 | 1,249,800 | 1.2 |
-| 1,000,000 | 1,249,800 | 1.2 |
-| 2,000,000 | 1,249,864 | 1.2 |
-
-## 7. Datos Crudos — Todas las Repeticiones
-
-> La repetición `warmup` es la de calentamiento y se excluye de las estadísticas.
-
-### N = 100,000
-
-#### A: Sin Índice — W1
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 36.66 | submuestra=200_consultas;hits=None |
-| 1 | 14.61 | submuestra=200_consultas;hits=None |
-| 2 | 12.70 | submuestra=200_consultas;hits=None |
-| 3 | 21.24 | submuestra=200_consultas;hits=None |
-| 4 | 14.81 | submuestra=200_consultas;hits=None |
-| 5 | 14.42 | submuestra=200_consultas;hits=None |
-
-#### A: Sin Índice — W2
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 1038.88 | submuestra=200_consultas;hits=None |
-| 1 | 958.64 | submuestra=200_consultas;hits=None |
-| 2 | 999.34 | submuestra=200_consultas;hits=None |
-| 3 | 1105.97 | submuestra=200_consultas;hits=None |
-| 4 | 912.85 | submuestra=200_consultas;hits=None |
-| 5 | 997.30 | submuestra=200_consultas;hits=None |
-
-#### A: Sin Índice — W3_heap
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 24.86 | heap_sin_indice |
-| 1 | 25.32 | heap_sin_indice |
-| 2 | 32.41 | heap_sin_indice |
-| 3 | 27.81 | heap_sin_indice |
-| 4 | 44.84 | heap_sin_indice |
-| 5 | 25.66 | heap_sin_indice |
-
-#### B: B-tree — BUILD
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 30.07 | CREATE INDEX btree |
-| 1 | 29.07 | CREATE INDEX btree |
-| 2 | 29.85 | CREATE INDEX btree |
-| 3 | 31.93 | CREATE INDEX btree |
-| 4 | 29.93 | CREATE INDEX btree |
-| 5 | 32.92 | CREATE INDEX btree |
-
-#### B: B-tree — W1
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 50.17 | 10000_consultas;hits=None |
-| 1 | 56.41 | 10000_consultas;hits=None |
-| 2 | 49.07 | 10000_consultas;hits=None |
-| 3 | 60.54 | 10000_consultas;hits=None |
-| 4 | 48.48 | 10000_consultas;hits=None |
-| 5 | 52.04 | 10000_consultas;hits=None |
-
-#### B: B-tree — W2
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 42.10 | 10000_consultas;hits=None |
-| 1 | 43.17 | 10000_consultas;hits=None |
-| 2 | 48.51 | 10000_consultas;hits=None |
-| 3 | 49.27 | 10000_consultas;hits=None |
-| 4 | 42.18 | 10000_consultas;hits=None |
-| 5 | 44.12 | 10000_consultas;hits=None |
-
-#### B: B-tree — W3
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 42.03 | con_indice;cnt=None |
-| 1 | 40.33 | con_indice;cnt=None |
-| 2 | 43.51 | con_indice;cnt=None |
-| 3 | 42.01 | con_indice;cnt=None |
-| 4 | 40.97 | con_indice;cnt=None |
-| 5 | 44.12 | con_indice;cnt=None |
-
-### N = 500,000
-
-#### A: Sin Índice — W1
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 57.61 | submuestra=200_consultas;hits=None |
-| 1 | 60.90 | submuestra=200_consultas;hits=None |
-| 2 | 55.96 | submuestra=200_consultas;hits=None |
-| 3 | 55.90 | submuestra=200_consultas;hits=None |
-| 4 | 68.81 | submuestra=200_consultas;hits=None |
-| 5 | 58.26 | submuestra=200_consultas;hits=None |
-
-#### A: Sin Índice — W2
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 5181.42 | submuestra=200_consultas;hits=None |
-| 1 | 4993.27 | submuestra=200_consultas;hits=None |
-| 2 | 5234.62 | submuestra=200_consultas;hits=None |
-| 3 | 5563.59 | submuestra=200_consultas;hits=None |
-| 4 | 5487.62 | submuestra=200_consultas;hits=None |
-| 5 | 5063.13 | submuestra=200_consultas;hits=None |
-
-#### A: Sin Índice — W3_heap
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 126.11 | heap_sin_indice |
-| 1 | 151.21 | heap_sin_indice |
-| 2 | 118.62 | heap_sin_indice |
-| 3 | 130.40 | heap_sin_indice |
-| 4 | 134.33 | heap_sin_indice |
-| 5 | 122.05 | heap_sin_indice |
-
-#### B: B-tree — BUILD
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 159.44 | CREATE INDEX btree |
-| 1 | 196.22 | CREATE INDEX btree |
-| 2 | 137.72 | CREATE INDEX btree |
-| 3 | 161.43 | CREATE INDEX btree |
-| 4 | 154.91 | CREATE INDEX btree |
-| 5 | 148.49 | CREATE INDEX btree |
-
-#### B: B-tree — W1
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 66.35 | 10000_consultas;hits=None |
-| 1 | 58.57 | 10000_consultas;hits=None |
-| 2 | 64.51 | 10000_consultas;hits=None |
-| 3 | 72.69 | 10000_consultas;hits=None |
-| 4 | 68.06 | 10000_consultas;hits=None |
-| 5 | 60.25 | 10000_consultas;hits=None |
-
-#### B: B-tree — W2
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 44.82 | 10000_consultas;hits=None |
-| 1 | 46.85 | 10000_consultas;hits=None |
-| 2 | 47.71 | 10000_consultas;hits=None |
-| 3 | 57.25 | 10000_consultas;hits=None |
-| 4 | 45.73 | 10000_consultas;hits=None |
-| 5 | 41.49 | 10000_consultas;hits=None |
-
-#### B: B-tree — W3
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 185.74 | con_indice;cnt=None |
-| 1 | 201.45 | con_indice;cnt=None |
-| 2 | 179.02 | con_indice;cnt=None |
-| 3 | 270.65 | con_indice;cnt=None |
-| 4 | 185.83 | con_indice;cnt=None |
-| 5 | 182.91 | con_indice;cnt=None |
-
-### N = 1,000,000
-
-#### A: Sin Índice — W1
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 442.04 | submuestra=200_consultas;hits=None |
-| 1 | 453.37 | submuestra=200_consultas;hits=None |
-| 2 | 415.53 | submuestra=200_consultas;hits=None |
-| 3 | 428.02 | submuestra=200_consultas;hits=None |
-| 4 | 556.18 | submuestra=200_consultas;hits=None |
-| 5 | 462.18 | submuestra=200_consultas;hits=None |
-
-#### A: Sin Índice — W2
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 10315.13 | submuestra=200_consultas;hits=None |
-| 1 | 11241.05 | submuestra=200_consultas;hits=None |
-| 2 | 9898.13 | submuestra=200_consultas;hits=None |
-| 3 | 10613.49 | submuestra=200_consultas;hits=None |
-| 4 | 10385.89 | submuestra=200_consultas;hits=None |
-| 5 | 9653.37 | submuestra=200_consultas;hits=None |
-
-#### A: Sin Índice — W3_heap
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 275.70 | heap_sin_indice |
-| 1 | 304.47 | heap_sin_indice |
-| 2 | 241.38 | heap_sin_indice |
-| 3 | 315.59 | heap_sin_indice |
-| 4 | 240.54 | heap_sin_indice |
-| 5 | 268.50 | heap_sin_indice |
-
-#### B: B-tree — BUILD
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 308.78 | CREATE INDEX btree |
-| 1 | 453.34 | CREATE INDEX btree |
-| 2 | 340.44 | CREATE INDEX btree |
-| 3 | 286.65 | CREATE INDEX btree |
-| 4 | 333.82 | CREATE INDEX btree |
-| 5 | 303.32 | CREATE INDEX btree |
-
-#### B: B-tree — W1
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 101.87 | 10000_consultas;hits=None |
-| 1 | 72.18 | 10000_consultas;hits=None |
-| 2 | 68.90 | 10000_consultas;hits=None |
-| 3 | 72.11 | 10000_consultas;hits=None |
-| 4 | 76.61 | 10000_consultas;hits=None |
-| 5 | 72.22 | 10000_consultas;hits=None |
-
-#### B: B-tree — W2
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 44.41 | 10000_consultas;hits=None |
-| 1 | 44.28 | 10000_consultas;hits=None |
-| 2 | 45.48 | 10000_consultas;hits=None |
-| 3 | 46.01 | 10000_consultas;hits=None |
-| 4 | 52.68 | 10000_consultas;hits=None |
-| 5 | 51.97 | 10000_consultas;hits=None |
-
-#### B: B-tree — W3
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 427.77 | con_indice;cnt=None |
-| 1 | 423.10 | con_indice;cnt=None |
-| 2 | 435.39 | con_indice;cnt=None |
-| 3 | 380.46 | con_indice;cnt=None |
-| 4 | 378.29 | con_indice;cnt=None |
-| 5 | 417.51 | con_indice;cnt=None |
-
-### N = 2,000,000
-
-#### A: Sin Índice — W1
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 395.97 | submuestra=200_consultas;hits=None |
-| 1 | 393.42 | submuestra=200_consultas;hits=None |
-| 2 | 337.61 | submuestra=200_consultas;hits=None |
-| 3 | 310.99 | submuestra=200_consultas;hits=None |
-| 4 | 734.96 | submuestra=200_consultas;hits=None |
-| 5 | 426.83 | submuestra=200_consultas;hits=None |
-
-#### A: Sin Índice — W2
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 20973.82 | submuestra=200_consultas;hits=None |
-| 1 | 20989.49 | submuestra=200_consultas;hits=None |
-| 2 | 20063.90 | submuestra=200_consultas;hits=None |
-| 3 | 20254.70 | submuestra=200_consultas;hits=None |
-| 4 | 21056.06 | submuestra=200_consultas;hits=None |
-| 5 | 20764.88 | submuestra=200_consultas;hits=None |
-
-#### A: Sin Índice — W3_heap
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 502.88 | heap_sin_indice |
-| 1 | 491.02 | heap_sin_indice |
-| 2 | 554.54 | heap_sin_indice |
-| 3 | 516.31 | heap_sin_indice |
-| 4 | 538.31 | heap_sin_indice |
-| 5 | 521.10 | heap_sin_indice |
-
-#### B: B-tree — BUILD
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 765.59 | CREATE INDEX btree |
-| 1 | 653.15 | CREATE INDEX btree |
-| 2 | 633.42 | CREATE INDEX btree |
-| 3 | 599.11 | CREATE INDEX btree |
-| 4 | 664.32 | CREATE INDEX btree |
-| 5 | 704.73 | CREATE INDEX btree |
-
-#### B: B-tree — W1
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 91.32 | 10000_consultas;hits=None |
-| 1 | 93.71 | 10000_consultas;hits=None |
-| 2 | 98.04 | 10000_consultas;hits=None |
-| 3 | 89.12 | 10000_consultas;hits=None |
-| 4 | 90.29 | 10000_consultas;hits=None |
-| 5 | 105.17 | 10000_consultas;hits=None |
-
-#### B: B-tree — W2
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 46.76 | 10000_consultas;hits=None |
-| 1 | 50.72 | 10000_consultas;hits=None |
-| 2 | 43.26 | 10000_consultas;hits=None |
-| 3 | 54.17 | 10000_consultas;hits=None |
-| 4 | 46.96 | 10000_consultas;hits=None |
-| 5 | 57.55 | 10000_consultas;hits=None |
-
-#### B: B-tree — W3
-
-| rep | tiempo_ms | notas |
-|-----|-----------|-------|
-| warmup *(warmup)* | 806.47 | con_indice;cnt=None |
-| 1 | 729.51 | con_indice;cnt=None |
-| 2 | 756.59 | con_indice;cnt=None |
-| 3 | 843.88 | con_indice;cnt=None |
-| 4 | 797.92 | con_indice;cnt=None |
-| 5 | 829.13 | con_indice;cnt=None |
-
-## 8. Evolución con el Volumen (factor de crecimiento)
-
-> Comparación de mediana entre N=100 000 y N=2 000 000.
-> Factor = mediana(2M) / mediana(100k). Solo con datos medidos.
-
-| Escenario | Workload | Mediana N=100k (ms) | Mediana N=2M (ms) | Factor ×100k→2M |
-|-----------|----------|--------------------|--------------------|-----------------|
-| B-tree | BUILD | 29.93 | 653.15 | 21.8× |
-| B-tree | W1 | 52.04 | 93.71 | 1.8× |
-| B-tree | W2 | 44.12 | 50.72 | 1.1× |
-| B-tree | W3 | 42.01 | 797.92 | 19.0× |
-| A-noindex (200 consultas) | W1 | 14.61 | 393.42 | 26.9× |
-| A-noindex (200 consultas) | W2 | 997.30 | 20764.88 | 20.8× |
-
-## 9. Fallos, Anomalías y Advertencias
-
-| # | Tipo | Descripción |
-|---|------|-------------|
-| 1 | Omisión | W4 (búsqueda por rango): NO IMPLEMENTADO en t_tree. No hay `ttree_buscar_rango()` ni `amgetbitmap`. |
-| 2 | Desviación | Escenario A usa 200 consultas en lugar de 10 000 para W1 y W2. |
-| 3 | Restricción | T-Tree requiere sesión única; cada repetición reconstruye el árbol completo. |
-| 4 | Arquitectura | El Access Method `ttree` no está registrado en `pg_am`; se usa la API de funciones directas. |
-| 5 | Memoria | La medición de memoria del T-Tree incluye todo el contexto del backend, no solo TTreeContext. |
-| 6 | Hits | Los contadores de hits en W1/W2 del bloque PL/pgSQL pueden aparecer como 0 si el NOTICE no se propaga correctamente. |
-
-### CV > 10% (alta variabilidad)
-
-- **N=100,000, A_noindex, W1**: CV=21.1% (media=15.56 ms, std=3.29 ms)
-- **N=100,000, A_noindex, W3_heap**: CV=26.0% (media=31.21 ms, std=8.13 ms)
-- **N=500,000, B_btree, BUILD**: CV=13.9% (media=159.75 ms, std=22.19 ms)
-- **N=500,000, B_btree, W2**: CV=12.1% (media=47.81 ms, std=5.80 ms)
-- **N=500,000, B_btree, W3**: CV=18.7% (media=203.97 ms, std=38.23 ms)
-- **N=1,000,000, A_noindex, W1**: CV=12.0% (media=463.06 ms, std=55.35 ms)
-- **N=1,000,000, A_noindex, W3_heap**: CV=12.7% (media=274.10 ms, std=34.90 ms)
-- **N=1,000,000, B_btree, BUILD**: CV=19.0% (media=343.51 ms, std=65.22 ms)
-- **N=2,000,000, A_noindex, W1**: CV=38.7% (media=440.76 ms, std=170.64 ms)
-- **N=2,000,000, B_btree, W2**: CV=11.2% (media=50.53 ms, std=5.66 ms)
-
-## 10. Salida de EXPLAIN
-
-### Escenario B — B-tree (N=100 000, primera repetición)
-
-```
-SET
-SET
-SET
-SET
-Index Only Scan using bench_idx on bench_data  (cost=0.43..4.45 rows=1 width=4)
-  Index Cond: (id = 42)
-SET
+# Resultados del Benchmark: T-Tree vs B-tree vs Sin Indice
+
+**Fecha de ejecucion:** 2026-12-01T19:46:02
+
+## 1. Entorno y Metodologia
+
+- **PostgreSQL:** `PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit`
+- **Parametros:** `shared_buffers=128MB`, `work_mem=4MB`, `maintenance_work_mem=64MB`, `effective_cache_size=4GB`, `jit=off`, `max_parallel_workers_per_gather=0`
+- **Extension T-Tree:** Access Method nativo `USING ttree` (`MAX_KEYS=4`, `MIN_KEYS=2`, 5 estrategias `<, <=, =, >=, >`, memoria aislada en `TTreeContext`)
+- **Repeticiones:** 1 calentamiento (`warmup`) + 5 mediciones por configuracion; se reporta la **mediana** (robusta ante picos del OS/GC) junto con media, desviacion estandar y CV.
+- **Overhead bucle vacio (10,000 iteraciones PL/pgSQL):** `11.11 ms` (`1.111 us/iter`).
+
+### Datasets y Cargas de Trabajo
+- **D1:** Claves `INTEGER` secuenciales `1..N` (caso critico de crecimiento ordenado / rotaciones continuas).
+- **D2:** `N` claves `INTEGER` aleatorias unicas en `[1, 10*N]` en orden aleatorio (`SEED=42`).
+- **D3:** Datos base D2 con consultas `W1` y `W4` sesgadas por distribucion **Zipf (`alpha=1.2`)**.
+- **W1:** 10,000 busquedas puntuales exitosas (`200` en `A_noindex`).
+- **W2:** 10,000 busquedas puntuales no exitosas (`200` en `A_noindex`).
+- **W3:** Inserciones del `10%` adicional de `N`.
+- **W4:** 1,000 busquedas por rango (`50` en `A_noindex`), ancho `100` en D1 y `1000` en D2/D3 (~100 tuplas por consulta, selectividad `~0.01%-0.1%`).
+
+## 2. Validacion de Correctitud
+
+| Dataset | N | B-tree W1 hits | T-Tree W1 hits | B-tree W2 hits | T-Tree W2 hits | B-tree W4 filas | T-Tree W4 filas | Estado |
+|---------|---|----------------|----------------|----------------|----------------|-----------------|-----------------|--------|
+| D1 | 100,000 | 10000 | 10000 | 0 | 0 | 100000 | 100000 | OK |
+| D1 | 500,000 | 10000 | 10000 | 0 | 0 | 100000 | 100000 | OK |
+| D1 | 1,000,000 | 10000 | 10000 | 0 | 0 | 100000 | 100000 | OK |
+| D2 | 100,000 | 10000 | 10000 | 0 | 0 | 99699 | 99699 | OK |
+| D2 | 500,000 | 10000 | 10000 | 0 | 0 | 100308 | 100308 | OK |
+| D2 | 1,000,000 | 10000 | 10000 | 0 | 0 | 100337 | 100337 | OK |
+| D3 | 100,000 | 10000 | 10000 | 0 | 0 | 100756 | 100756 | OK |
+| D3 | 500,000 | 10000 | 10000 | 0 | 0 | 103093 | 103093 | OK |
+| D3 | 1,000,000 | 10000 | 10000 | 0 | 0 | 99313 | 99313 | OK |
+
+## 3. Resultados Dataset D1
+
+### D1 — Construccion del Indice (CREATE INDEX)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | B-tree | 100,000 | 31.83 | 42.05 | 15.22 | 36.2% | 0.32 |
+| 100,000 | T-Tree | 100,000 | 37.43 | 40.29 | 7.91 | 19.6% | 0.37 |
+| 500,000 | B-tree | 500,000 | 142.97 | 165.40 | 41.61 | 25.2% | 0.29 |
+| 500,000 | T-Tree | 500,000 | 184.26 | 207.20 | 59.45 | 28.7% | 0.37 |
+| 1,000,000 | B-tree | 1,000,000 | 331.32 | 337.67 | 26.72 | 7.9% | 0.33 |
+| 1,000,000 | T-Tree | 1,000,000 | 343.80 | 354.45 | 35.61 | 10.0% | 0.34 |
+
+### D1 — W1 — Busquedas Exitosas (=)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | Sin Indice | 200 | 467.41 | 492.30 | 42.17 | 8.6% | 2337.05 |
+| 100,000 | B-tree | 10,000 | 69.29 | 75.99 | 21.21 | 27.9% | 6.93 |
+| 100,000 | T-Tree | 10,000 | 57.98 | 57.18 | 4.51 | 7.9% | 5.80 |
+| 500,000 | Sin Indice | 200 | 2678.04 | 2673.95 | 155.07 | 5.8% | 13390.20 |
+| 500,000 | B-tree | 10,000 | 81.52 | 85.61 | 13.69 | 16.0% | 8.15 |
+| 500,000 | T-Tree | 10,000 | 71.87 | 73.12 | 6.70 | 9.2% | 7.19 |
+| 1,000,000 | Sin Indice | 200 | 5452.49 | 5391.14 | 227.21 | 4.2% | 27262.45 |
+| 1,000,000 | B-tree | 10,000 | 118.58 | 115.07 | 17.06 | 14.8% | 11.86 |
+| 1,000,000 | T-Tree | 10,000 | 78.21 | 79.99 | 15.10 | 18.9% | 7.82 |
+
+### D1 — W2 — Busquedas No Exitosas (=)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | Sin Indice | 200 | 998.86 | 994.72 | 39.84 | 4.0% | 4994.30 |
+| 100,000 | B-tree | 10,000 | 46.85 | 51.61 | 10.73 | 20.8% | 4.68 |
+| 100,000 | T-Tree | 10,000 | 36.25 | 36.10 | 0.97 | 2.7% | 3.62 |
+| 500,000 | Sin Indice | 200 | 5530.14 | 5564.51 | 293.69 | 5.3% | 27650.70 |
+| 500,000 | B-tree | 10,000 | 51.63 | 53.66 | 6.20 | 11.5% | 5.16 |
+| 500,000 | T-Tree | 10,000 | 42.34 | 40.07 | 3.67 | 9.2% | 4.23 |
+| 1,000,000 | Sin Indice | 200 | 10726.20 | 10802.66 | 1035.60 | 9.6% | 53631.00 |
+| 1,000,000 | B-tree | 10,000 | 50.73 | 52.32 | 7.50 | 14.3% | 5.07 |
+| 1,000,000 | T-Tree | 10,000 | 43.97 | 46.14 | 8.06 | 17.5% | 4.40 |
+
+### D1 — W4 — Busquedas por Rango (BETWEEN)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | Sin Indice | 50 | 301.83 | 295.45 | 22.53 | 7.6% | 6036.60 |
+| 100,000 | B-tree | 1,000 | 50.05 | 50.84 | 3.45 | 6.8% | 50.05 |
+| 100,000 | T-Tree | 1,000 | 19.88 | 20.97 | 2.43 | 11.6% | 19.88 |
+| 500,000 | Sin Indice | 50 | 1366.36 | 1297.52 | 154.67 | 11.9% | 27327.20 |
+| 500,000 | B-tree | 1,000 | 50.49 | 54.08 | 10.26 | 19.0% | 50.49 |
+| 500,000 | T-Tree | 1,000 | 37.84 | 52.52 | 30.25 | 57.6% | 37.84 |
+| 1,000,000 | Sin Indice | 50 | 2512.59 | 2583.64 | 231.16 | 8.9% | 50251.80 |
+| 1,000,000 | B-tree | 1,000 | 47.94 | 46.79 | 7.64 | 16.3% | 47.94 |
+| 1,000,000 | T-Tree | 1,000 | 45.32 | 45.12 | 5.44 | 12.1% | 45.32 |
+
+### D1 — W3 — Inserciones (+10%)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | Heap (Sin Indice) | 10,000 | 30.24 | 34.88 | 8.72 | 25.0% | 3.02 |
+| 100,000 | B-tree | 10,000 | 43.70 | 46.76 | 7.88 | 16.8% | 4.37 |
+| 100,000 | T-Tree | 10,000 | 36.29 | 37.34 | 2.97 | 8.0% | 3.63 |
+| 500,000 | Heap (Sin Indice) | 50,000 | 142.98 | 145.10 | 12.30 | 8.5% | 2.86 |
+| 500,000 | B-tree | 50,000 | 218.57 | 222.30 | 13.19 | 5.9% | 4.37 |
+| 500,000 | T-Tree | 50,000 | 193.40 | 192.20 | 10.81 | 5.6% | 3.87 |
+| 1,000,000 | Heap (Sin Indice) | 100,000 | 295.94 | 308.58 | 52.14 | 16.9% | 2.96 |
+| 1,000,000 | B-tree | 100,000 | 424.25 | 420.90 | 27.23 | 6.5% | 4.24 |
+| 1,000,000 | T-Tree | 100,000 | 406.72 | 469.87 | 112.29 | 23.9% | 4.07 |
+
+## 3. Resultados Dataset D2
+
+### D2 — Construccion del Indice (CREATE INDEX)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | B-tree | 100,000 | 44.33 | 43.15 | 5.46 | 12.7% | 0.44 |
+| 100,000 | T-Tree | 100,000 | 109.10 | 105.35 | 41.69 | 39.6% | 1.09 |
+| 500,000 | B-tree | 500,000 | 195.09 | 194.46 | 15.83 | 8.1% | 0.39 |
+| 500,000 | T-Tree | 500,000 | 918.77 | 906.40 | 90.03 | 9.9% | 1.84 |
+| 1,000,000 | B-tree | 1,000,000 | 396.80 | 426.48 | 83.62 | 19.6% | 0.40 |
+| 1,000,000 | T-Tree | 1,000,000 | 2431.52 | 2531.46 | 407.54 | 16.1% | 2.43 |
+
+### D2 — W1 — Busquedas Exitosas (=)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | Sin Indice | 200 | 422.06 | 423.14 | 75.72 | 17.9% | 2110.30 |
+| 100,000 | B-tree | 10,000 | 52.04 | 53.63 | 8.66 | 16.1% | 5.20 |
+| 100,000 | T-Tree | 10,000 | 61.15 | 58.34 | 10.84 | 18.6% | 6.12 |
+| 500,000 | Sin Indice | 200 | 2469.26 | 2422.26 | 316.71 | 13.1% | 12346.30 |
+| 500,000 | B-tree | 10,000 | 78.94 | 76.48 | 7.06 | 9.2% | 7.89 |
+| 500,000 | T-Tree | 10,000 | 66.31 | 70.29 | 10.75 | 15.3% | 6.63 |
+| 1,000,000 | Sin Indice | 200 | 4643.55 | 4720.82 | 217.75 | 4.6% | 23217.75 |
+| 1,000,000 | B-tree | 10,000 | 102.99 | 114.11 | 31.04 | 27.2% | 10.30 |
+| 1,000,000 | T-Tree | 10,000 | 81.17 | 82.74 | 12.05 | 14.6% | 8.12 |
+
+### D2 — W2 — Busquedas No Exitosas (=)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | Sin Indice | 200 | 956.89 | 838.37 | 182.03 | 21.7% | 4784.45 |
+| 100,000 | B-tree | 10,000 | 44.28 | 45.50 | 8.81 | 19.4% | 4.43 |
+| 100,000 | T-Tree | 10,000 | 36.57 | 33.75 | 10.32 | 30.6% | 3.66 |
+| 500,000 | Sin Indice | 200 | 4791.87 | 4728.10 | 453.79 | 9.6% | 23959.35 |
+| 500,000 | B-tree | 10,000 | 46.52 | 47.25 | 3.96 | 8.4% | 4.65 |
+| 500,000 | T-Tree | 10,000 | 36.18 | 36.09 | 1.97 | 5.5% | 3.62 |
+| 1,000,000 | Sin Indice | 200 | 10628.16 | 10535.77 | 712.17 | 6.8% | 53140.80 |
+| 1,000,000 | B-tree | 10,000 | 52.40 | 62.58 | 22.78 | 36.4% | 5.24 |
+| 1,000,000 | T-Tree | 10,000 | 41.16 | 39.70 | 4.32 | 10.9% | 4.12 |
+
+### D2 — W4 — Busquedas por Rango (BETWEEN)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | Sin Indice | 50 | 316.92 | 291.63 | 47.36 | 16.2% | 6338.40 |
+| 100,000 | B-tree | 1,000 | 63.81 | 70.64 | 25.57 | 36.2% | 63.81 |
+| 100,000 | T-Tree | 1,000 | 63.14 | 61.13 | 20.04 | 32.8% | 63.14 |
+| 500,000 | Sin Indice | 50 | 1415.78 | 1388.96 | 138.98 | 10.0% | 28315.60 |
+| 500,000 | B-tree | 1,000 | 84.43 | 86.91 | 33.00 | 38.0% | 84.43 |
+| 500,000 | T-Tree | 1,000 | 112.22 | 110.98 | 10.04 | 9.0% | 112.22 |
+| 1,000,000 | Sin Indice | 50 | 2917.18 | 3005.87 | 335.18 | 11.2% | 58343.60 |
+| 1,000,000 | B-tree | 1,000 | 152.62 | 128.00 | 60.08 | 46.9% | 152.62 |
+| 1,000,000 | T-Tree | 1,000 | 153.42 | 150.89 | 33.97 | 22.5% | 153.42 |
+
+### D2 — W3 — Inserciones (+10%)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | Heap (Sin Indice) | 10,000 | 28.16 | 26.61 | 5.73 | 21.5% | 2.82 |
+| 100,000 | B-tree | 10,000 | 39.12 | 39.57 | 5.57 | 14.1% | 3.91 |
+| 100,000 | T-Tree | 10,000 | 43.43 | 42.53 | 12.64 | 29.7% | 4.34 |
+| 500,000 | Heap (Sin Indice) | 50,000 | 141.41 | 146.74 | 16.53 | 11.3% | 2.83 |
+| 500,000 | B-tree | 50,000 | 254.41 | 266.25 | 29.01 | 10.9% | 5.09 |
+| 500,000 | T-Tree | 50,000 | 225.67 | 227.23 | 25.04 | 11.0% | 4.51 |
+| 1,000,000 | Heap (Sin Indice) | 100,000 | 303.20 | 328.93 | 68.18 | 20.7% | 3.03 |
+| 1,000,000 | B-tree | 100,000 | 586.78 | 592.40 | 37.58 | 6.3% | 5.87 |
+| 1,000,000 | T-Tree | 100,000 | 578.39 | 584.11 | 111.45 | 19.1% | 5.78 |
+
+## 3. Resultados Dataset D3
+
+### D3 — Construccion del Indice (CREATE INDEX)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | B-tree | 100,000 | 47.95 | 48.83 | 5.68 | 11.6% | 0.48 |
+| 100,000 | T-Tree | 100,000 | 86.00 | 95.85 | 25.56 | 26.7% | 0.86 |
+| 500,000 | B-tree | 500,000 | 206.19 | 204.40 | 8.45 | 4.1% | 0.41 |
+| 500,000 | T-Tree | 500,000 | 936.81 | 948.69 | 77.56 | 8.2% | 1.87 |
+| 1,000,000 | B-tree | 1,000,000 | 398.98 | 413.05 | 49.50 | 12.0% | 0.40 |
+| 1,000,000 | T-Tree | 1,000,000 | 2335.32 | 2416.81 | 199.43 | 8.3% | 2.34 |
+
+### D3 — W1 — Busquedas Exitosas (=)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | Sin Indice | 200 | 445.66 | 445.05 | 13.16 | 3.0% | 2228.30 |
+| 100,000 | B-tree | 10,000 | 56.66 | 68.36 | 19.23 | 28.1% | 5.67 |
+| 100,000 | T-Tree | 10,000 | 56.35 | 54.11 | 3.73 | 6.9% | 5.64 |
+| 500,000 | Sin Indice | 200 | 2795.25 | 2762.69 | 194.27 | 7.0% | 13976.25 |
+| 500,000 | B-tree | 10,000 | 74.61 | 75.41 | 2.59 | 3.4% | 7.46 |
+| 500,000 | T-Tree | 10,000 | 65.42 | 66.11 | 8.51 | 12.9% | 6.54 |
+| 1,000,000 | Sin Indice | 200 | 5316.08 | 5023.85 | 461.89 | 9.2% | 26580.40 |
+| 1,000,000 | B-tree | 10,000 | 76.71 | 81.71 | 13.94 | 17.1% | 7.67 |
+| 1,000,000 | T-Tree | 10,000 | 65.45 | 64.06 | 3.65 | 5.7% | 6.55 |
+
+### D3 — W2 — Busquedas No Exitosas (=)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | Sin Indice | 200 | 1018.25 | 1024.24 | 43.47 | 4.2% | 5091.25 |
+| 100,000 | B-tree | 10,000 | 45.89 | 47.33 | 5.30 | 11.2% | 4.59 |
+| 100,000 | T-Tree | 10,000 | 37.41 | 36.51 | 2.88 | 7.9% | 3.74 |
+| 500,000 | Sin Indice | 200 | 5197.75 | 5052.47 | 427.92 | 8.5% | 25988.75 |
+| 500,000 | B-tree | 10,000 | 54.12 | 61.71 | 19.43 | 31.5% | 5.41 |
+| 500,000 | T-Tree | 10,000 | 43.81 | 42.90 | 3.63 | 8.5% | 4.38 |
+| 1,000,000 | Sin Indice | 200 | 10492.55 | 10085.88 | 781.74 | 7.8% | 52462.75 |
+| 1,000,000 | B-tree | 10,000 | 52.52 | 54.81 | 9.92 | 18.1% | 5.25 |
+| 1,000,000 | T-Tree | 10,000 | 38.66 | 40.57 | 3.63 | 8.9% | 3.87 |
+
+### D3 — W4 — Busquedas por Rango (BETWEEN)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | Sin Indice | 50 | 303.41 | 315.38 | 38.00 | 12.1% | 6068.20 |
+| 100,000 | B-tree | 1,000 | 73.16 | 65.84 | 20.23 | 30.7% | 73.16 |
+| 100,000 | T-Tree | 1,000 | 54.89 | 56.64 | 6.72 | 11.9% | 54.89 |
+| 500,000 | Sin Indice | 50 | 1397.61 | 1362.15 | 106.26 | 7.8% | 27952.20 |
+| 500,000 | B-tree | 1,000 | 91.01 | 91.26 | 35.31 | 38.7% | 91.01 |
+| 500,000 | T-Tree | 1,000 | 96.61 | 101.75 | 12.67 | 12.5% | 96.61 |
+| 1,000,000 | Sin Indice | 50 | 2845.39 | 2835.41 | 217.00 | 7.7% | 56907.80 |
+| 1,000,000 | B-tree | 1,000 | 84.25 | 78.79 | 28.80 | 36.6% | 84.25 |
+| 1,000,000 | T-Tree | 1,000 | 126.91 | 120.10 | 16.90 | 14.1% | 126.91 |
+
+### D3 — W3 — Inserciones (+10%)
+
+| N | Escenario | n_ops | Mediana (ms) | Media (ms) | Std (ms) | CV | us/op |
+|---|-----------|-------|--------------|------------|----------|----|-------|
+| 100,000 | Heap (Sin Indice) | 10,000 | 27.82 | 31.94 | 9.37 | 29.3% | 2.78 |
+| 100,000 | B-tree | 10,000 | 55.98 | 55.07 | 7.91 | 14.4% | 5.60 |
+| 100,000 | T-Tree | 10,000 | 44.40 | 47.36 | 9.85 | 20.8% | 4.44 |
+| 500,000 | Heap (Sin Indice) | 50,000 | 139.31 | 141.98 | 11.52 | 8.1% | 2.79 |
+| 500,000 | B-tree | 50,000 | 263.54 | 281.61 | 45.63 | 16.2% | 5.27 |
+| 500,000 | T-Tree | 50,000 | 263.41 | 259.94 | 36.25 | 13.9% | 5.27 |
+| 1,000,000 | Heap (Sin Indice) | 100,000 | 279.59 | 291.73 | 35.22 | 12.1% | 2.80 |
+| 1,000,000 | B-tree | 100,000 | 560.95 | 574.09 | 40.98 | 7.1% | 5.61 |
+| 1,000,000 | T-Tree | 100,000 | 468.87 | 485.67 | 62.68 | 12.9% | 4.69 |
+
+## 4. Uso de Espacio: Disco (B-tree) vs RAM (`TTreeContext`)
+
+| Dataset | N | Tabla (MB) | Indice B-tree (MB) | T-Tree usado RAM (MB) | T-Tree asignado RAM (MB) |
+|---------|---|------------|--------------------|-----------------------|--------------------------|
+| D1 | 100,000 | 3.46 | 2.16 | 12.97 | 16.00 |
+| D1 | 500,000 | 17.29 | 10.73 | 64.85 | 72.00 |
+| D1 | 1,000,000 | 34.57 | 21.45 | 129.70 | 136.00 |
+| D2 | 100,000 | 3.46 | 2.16 | 12.97 | 16.00 |
+| D2 | 500,000 | 17.29 | 10.73 | 64.85 | 72.00 |
+| D2 | 1,000,000 | 34.57 | 21.45 | 129.70 | 136.00 |
+| D3 | 100,000 | 3.46 | 2.16 | 12.97 | 16.00 |
+| D3 | 500,000 | 17.29 | 10.73 | 64.85 | 72.00 |
+| D3 | 1,000,000 | 34.57 | 21.45 | 129.70 | 136.00 |
+
+## 5. Evidencia de Ejecucion (`EXPLAIN ANALYZE`, N=100,000)
+
+### Sin Indice (D1, N=100,000)
+```text
+--- Igualdad (W1) ---
+Seq Scan on bench_data  (cost=0.00..1693.00 rows=1 width=4) (actual time=1.297..5.487 rows=1.00 loops=1)
+  Filter: (id = 24108)
+  Rows Removed by Filter: 99999
+  Buffers: shared hit=443
+Planning:
+  Buffers: shared hit=31
+Planning Time: 0.666 ms
+Execution Time: 5.513 ms
+
+--- Rango (W4) ---
+Aggregate  (cost=1943.24..1943.25 rows=1 width=8) (actual time=7.522..7.524 rows=1.00 loops=1)
+  Buffers: shared hit=443
+  ->  Seq Scan on bench_data  (cost=0.00..1943.00 rows=96 width=0) (actual time=1.140..7.506 rows=100.00 loops=1)
+        Filter: ((id >= 17477) AND (id <= 17576))
+        Rows Removed by Filter: 99900
+        Buffers: shared hit=443
+Planning:
+  Buffers: shared hit=14
+Planning Time: 0.133 ms
+Execution Time: 7.766 ms
 ```
 
-### Escenario A — Sin Índice (N=100 000, primera repetición)
+### B-tree (D1, N=100,000)
+```text
+--- Igualdad (W1) ---
+Index Only Scan using bench_idx on bench_data  (cost=0.29..8.31 rows=1 width=4) (actual time=0.027..0.028 rows=1.00 loops=1)
+  Index Cond: (id = 24108)
+  Heap Fetches: 1
+  Index Searches: 1
+  Buffers: shared hit=1 read=2
+Planning:
+  Buffers: shared hit=15 read=1
+Planning Time: 0.358 ms
+Execution Time: 0.044 ms
 
+--- Rango (W4) ---
+Aggregate  (cost=10.68..10.69 rows=1 width=8) (actual time=0.083..0.084 rows=1.00 loops=1)
+  Buffers: shared hit=2 read=2
+  ->  Index Only Scan using bench_idx on bench_data  (cost=0.29..10.41 rows=106 width=0) (actual time=0.035..0.070 rows=100.00 loops=1)
+        Index Cond: ((id >= 17477) AND (id <= 17576))
+        Heap Fetches: 100
+        Index Searches: 1
+        Buffers: shared hit=2 read=2
+Planning:
+  Buffers: shared hit=9
+Planning Time: 0.087 ms
+Execution Time: 0.114 ms
 ```
-SET
-SET
-SET
-SET
-SET
-Seq Scan on bench_data  (cost=0.00..37059.38 rows=11284 width=4)
-  Filter: (id = 42)
+
+### T-Tree (D1, N=100,000)
+```text
+--- Igualdad (W1) ---
+Index Scan using bench_idx on bench_data  (cost=0.00..362.00 rows=1 width=4) (actual time=0.016..0.017 rows=1.00 loops=1)
+  Index Cond: (id = 24108)
+  Index Searches: 0
+  Buffers: shared hit=1
+Planning:
+  Buffers: shared hit=13
+Planning Time: 0.130 ms
+Execution Time: 0.034 ms
+
+--- Rango (W4) ---
+Aggregate  (cost=362.26..362.27 rows=1 width=8) (actual time=0.082..0.083 rows=1.00 loops=1)
+  Buffers: shared hit=1
+  ->  Index Scan using bench_idx on bench_data  (cost=0.00..362.00 rows=103 width=0) (actual time=0.009..0.067 rows=100.00 loops=1)
+        Index Cond: ((id >= 17477) AND (id <= 17576))
+        Index Searches: 0
+        Buffers: shared hit=1
+Planning:
+  Buffers: shared hit=15
+Planning Time: 0.085 ms
+Execution Time: 0.101 ms
 ```
-
-## 11. Límites de Validez
-
-Este benchmark **NO** permite concluir:
-
-1. **Rendimiento multi-sesión del T-Tree**: el árbol no persiste entre conexiones;
-   cualquier uso real en un servidor multi-cliente requeriría almacenamiento compartido.
-2. **Búsquedas por rango**: el T-Tree no las implementa; ninguna comparación es posible.
-3. **Eliminación**: la extensión no expone `ttree_eliminar()`; el benchmark no la mide.
-4. **Generalización a otros tipos de datos**: solo se probaron enteros (`int4`).
-5. **Rendimiento bajo concurrencia**: todas las mediciones son monousuario.
-6. **Recuperación ante fallos**: el T-Tree se pierde al reiniciar el backend.
-7. **Comparación de construcción justa**: B-tree usa bulk-build; T-Tree usa inserción fila a fila.
-8. **Efecto de otros workloads**: las mediciones son en aislamiento, sin carga concurrente.
-
-## 12. Ubicación de los Datos Crudos
-
-- Datos crudos: `experiments/results/raw.csv`
-- Formato: `timestamp, dataset, N, scenario, workload, metric, rep, value, unit, notes`
-- Scripts: `experiments/scripts/generate_data.py`, `experiments/scripts/run_benchmark.py`
-- Workloads: `experiments/workloads/`
