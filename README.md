@@ -280,4 +280,200 @@ docker compose -f docker-compose.distributed.yml down -v
 │   └── results/                     # BENCHMARK_RESULTADOS.md, DISTRIBUCION_RESULTADOS.md y CSVs
 ├── docker-compose.yml               # Sistema hospitalario completo (bd-parcial, backend, frontend)
 └── docker-compose.distributed.yml   # Cluster de 3 nodos distribuidos (pg-node-a, b, c)
+
+
+
+
+
+
+
+
+
+# ==================================================
+# 1. LEVANTAR EL SISTEMA HOSPITALARIO
+# ==================================================
+
+# Construir e iniciar PostgreSQL, Backend y Frontend
+docker compose up -d --build
+
+# Verificar los contenedores
+docker compose ps
+
+# Ver los registros
+docker compose logs -f
+
+# Abrir el sistema:
+# http://localhost:5173
+
+# Comprobar el backend:
+# http://localhost:3000/health
+
+
+# ==================================================
+# 2. PROBAR POSTGRESQL Y LA EXTENSION T-TREE
+# ==================================================
+
+# Conectarse a PostgreSQL principal
+docker exec -it bd-parcial psql -U postgres -d postgres
+
+# Dentro de PostgreSQL:
+
+# Crear tabla de prueba
+CREATE TABLE prueba_t (
+    id SERIAL PRIMARY KEY,
+    codigo INT
+);
+
+# Insertar 100 000 registros
+INSERT INTO prueba_t (codigo)
+SELECT (random() * 1000000)::INT
+FROM generate_series(1, 100000);
+
+# Crear índice T-Tree
+CREATE INDEX idx_prueba_ttree
+ON prueba_t USING ttree (codigo);
+
+# Comprobar búsqueda
+EXPLAIN ANALYZE
+SELECT * FROM prueba_t
+WHERE codigo = 50000;
+
+# Probar búsqueda por rango
+EXPLAIN ANALYZE
+SELECT * FROM prueba_t
+WHERE codigo BETWEEN 100 AND 200;
+
+# Salir de PostgreSQL
+\q
+
+
+# ==================================================
+# 3. BENCHMARK RAPIDO DEL BACKEND
+# ==================================================
+
+# Ejecutar comparación de rendimiento
+docker compose exec backend npm run benchmark
+
+
+# ==================================================
+# 4. BENCHMARK FORMAL: EXPERIMENTS
+# ==================================================
+
+# Generar datos y cargas de trabajo
+python experiments/scripts/generate_data.py
+
+# Ejecutar los experimentos
+python experiments/scripts/run_benchmark.py
+
+# Consultar los resultados generados
+# experiments/results/BENCHMARK_RESULTADOS.md
+
+
+# ==================================================
+# 5. LEVANTAR LOS TRES NODOS DISTRIBUIDOS
+# ==================================================
+
+docker compose -f docker-compose.distributed.yml up -d --build
+
+# Comprobar estado
+docker compose -f docker-compose.distributed.yml ps
+
+# Ver registros
+docker compose -f docker-compose.distributed.yml logs -f
+
+
+# ==================================================
+# 6. CONECTARSE A LOS TRES NODOS
+# ==================================================
+
+# Nodo A
+docker exec -it pg-node-a psql -U postgres -d hospital_dist
+
+# Nodo B
+docker exec -it pg-node-b psql -U postgres -d hospital_dist
+
+# Nodo C
+docker exec -it pg-node-c psql -U postgres -d hospital_dist
+
+# Dentro de cada nodo:
+SELECT inet_server_addr(), inet_server_port();
+
+
+# ==================================================
+# 7. PROBAR COMUNICACION ENTRE NODOS
+# ==================================================
+
+# A -> B
+docker exec pg-node-a ping -c 10 172.28.0.12
+
+# A -> C
+docker exec pg-node-a ping -c 10 172.28.0.13
+
+# B -> C
+docker exec pg-node-b ping -c 10 172.28.0.13
+
+
+# ==================================================
+# 8. SIMULAR RETRASO DE RED
+# ==================================================
+
+# Agregar 100 ms de retraso en A
+docker exec pg-node-a tc qdisc add dev eth0 root netem delay 100ms
+
+# Medir latencia
+docker exec pg-node-a ping -c 10 172.28.0.12
+
+# Eliminar retraso
+docker exec pg-node-a tc qdisc del dev eth0 root
+
+
+# ==================================================
+# 9. SIMULAR CAIDA DE UN NODO
+# ==================================================
+
+# Detener nodo B
+docker stop pg-node-b
+
+# Comprobar comunicación
+docker exec pg-node-a ping -c 4 172.28.0.12
+
+# Recuperar nodo B
+docker start pg-node-b
+
+
+# ==================================================
+# 10. MONITOREAR LOS CONTENEDORES
+# ==================================================
+
+# Ver uso de CPU y memoria
+docker stats
+
+# Ver todos los contenedores
+docker ps -a
+
+
+# ==================================================
+# 11. DETENER LOS SERVICIOS
+# ==================================================
+
+# Detener nodos distribuidos
+docker compose -f docker-compose.distributed.yml down
+
+# Detener sistema principal
+docker compose down
+
+# NO usar -v si quieres conservar los datos.
+
+
+
+
+
+
+
 ```
+
+
+
+
+
+
