@@ -23,7 +23,7 @@ El proyecto se divide en cuatro bloques coordinados:
 
 ---
 
-## 1. Inicio Rápido con Docker (Sistema Principal)
+## 1. Inicio con Docker 
 
 ### Requisitos Previos
 * [Docker Desktop](https://www.docker.com/products/docker-desktop/) activo (`Engine running`) con Docker Compose v2.
