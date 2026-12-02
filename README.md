@@ -4,7 +4,7 @@ Sistema integral para la administración clínica, farmacéutica y operativa de 
 
 ---
 
-## Arquitectura General: Cómo Funciona Todo
+## Arquitectura General
 
 El proyecto se divide en cuatro bloques coordinados:
 
@@ -35,12 +35,10 @@ El proyecto se divide en cuatro bloques coordinados:
 En la raíz del proyecto:
 
 ```powershell
+primeramente Ivo o sabrina tendra que ir a la ruta del proyecto  y ejecutar
 docker compose up -d --build
-```
+```}
 
-*(Si ya existían contenedores antiguos con los mismos nombres y aparece conflicto de nombre, limpia primero con `docker compose down --remove-orphans` y `docker rm -f bd-parcial hospital-backend hospital-frontend`, y vuelve a ejecutar `docker compose up -d --build`.)*
-
-Este comando automáticamente:
 1. Compila e instala la extensión nativa en C **`t_tree`** (`t_tree.so`, `.control`, `--1.0.sql`) dentro de PostgreSQL 18.6.
 2. Inicia PostgreSQL y ejecuta `CREATE EXTENSION IF NOT EXISTS t_tree;`.
 3. Aplica el esquema con Prisma (`npx prisma db push`) y corre el seeder inicial.
@@ -151,7 +149,7 @@ python experiments/scripts/generate_data.py
 python experiments/scripts/run_benchmark.py
 ```
 
-*Opciones útiles si deseas correr un subconjunto rápido:*
+*Opconal,correr un subconjunto rápido:*
 ```powershell
 python experiments/scripts/run_benchmark.py --datasets D1 D2 --sizes 100000 500000 --reps 3
 ```
